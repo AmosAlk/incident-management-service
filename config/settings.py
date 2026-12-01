@@ -217,6 +217,18 @@ if ENVIRONMENT == "production" and not ALLOWED_HOSTS:
 
 if ENVIRONMENT == "production":
     SECURE_SSL_REDIRECT = True
+    if env_bool(
+        "DJANGO_TRUST_PROXY_SSL_HEADER",
+        default=False,
+    ):
+        SECURE_PROXY_SSL_HEADER = (
+            "HTTP_X_FORWARDED_PROTO",
+            "https",
+        )
+
+    REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"] = [
+        "rest_framework.renderers.JSONRenderer",
+    ]
 
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
