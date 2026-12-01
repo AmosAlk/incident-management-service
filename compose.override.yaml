@@ -1,0 +1,44 @@
+services:
+  db:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  keycloak:
+    command:
+      - start-dev
+      - --hostname=http://127.0.0.1:8081
+
+    ports:
+      - "127.0.0.1:8081:8080"
+
+    volumes:
+      - keycloak_data:/opt/keycloak/data
+
+  rabbitmq:
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+
+  jaeger:
+    ports:
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+
+  api:
+    build:
+      context: .
+
+    pull_policy: never
+
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  worker:
+    pull_policy: never
+
+  migrate:
+    pull_policy: never
+
+volumes:
+  keycloak_data:

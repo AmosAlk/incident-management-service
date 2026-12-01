@@ -1,79 +1,152 @@
+x-app: &app
+  image: ${APP_IMAGE:-incident-management-service:local}
+
+  environment:
+    DJANGO_ENVIRONMENT: ${DJANGO_ENVIRONMENT:-development}
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY}
+    DJANGO_DEBUG: ${DJANGO_DEBUG:-True}
+    DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-127.0.0.1,localhost}
+
+    POSTGRES_DB: ${POSTGRES_DB}
+    POSTGRES_USER: ${POSTGRES_USER}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    POSTGRES_HOST: db
+    POSTGRES_PORT: "5432"
+
+    OIDC_ISSUER: ${OIDC_ISSUER}
+    OIDC_AUDIENCE: ${OIDC_AUDIENCE}
+    OIDC_JWKS_URL: http://keycloak:8080/realms/incident-ops/protocol/openid-connect/certs
+
+    RABBITMQ_USER: ${RABBITMQ_USER}
+    RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
+    RABBITMQ_VHOST: ${RABBITMQ_VHOST}
+    RABBITMQ_HOST: rabbitmq
+    RABBITMQ_PORT: "5672"
+
+    DRF_THROTTLE_BURST_RATE: ${DRF_THROTTLE_BURST_RATE:-120/min}
+    DRF_THROTTLE_SUSTAINED_RATE: ${DRF_THROTTLE_SUSTAINED_RATE:-10000/day}
+    DRF_THROTTLE_WRITE_RATE: ${DRF_THROTTLE_WRITE_RATE:-30/min}
+
+    DJANGO_EMAIL_BACKEND: ${DJANGO_EMAIL_BACKEND:-django.core.mail.backends.console.EmailBackend}
+    DJANGO_DEFAULT_FROM_EMAIL: ${DJANGO_DEFAULT_FROM_EMAIL:-incident-ops@example.test}
+    DJANGO_EMAIL_HOST: ${DJANGO_EMAIL_HOST:-127.0.0.1}
+    DJANGO_EMAIL_PORT: ${DJANGO_EMAIL_PORT:-25}
+
+    DJANGO_SECURE_HSTS_SECONDS: ${DJANGO_SECURE_HSTS_SECONDS:-3600}
+    DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS: ${DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS:-False}
+    DJANGO_SECURE_HSTS_PRELOAD: ${DJANGO_SECURE_HSTS_PRELOAD:-False}
+
+    OTEL_TRACING_ENABLED: ${OTEL_TRACING_ENABLED:-false}
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+
 services:
   db:
     image: postgres:17
+    restart: unless-stopped
 
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-
-    ports:
-      - "5432:5432"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
 
     volumes:
       - postgres_data:/var/lib/postgresql/data
 
     healthcheck:
       test:
-        [
-          "CMD-SHELL",
-          'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
-        ]
+        - CMD-SHELL
+        - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
-    command:
-      - start-dev
-      - --hostname=http://127.0.0.1:8081
+    restart: unless-stopped
 
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_BOOTSTRAP_ADMIN_USERNAME}
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_BOOTSTRAP_ADMIN_PASSWORD:?Set Keycloak password}
 
-    ports:
-      - "127.0.0.1:8081:8080"
-
-    volumes:
-      - keycloak_data:/opt/keycloak/data
   rabbitmq:
     image: rabbitmq:4.4.0-management
+    restart: unless-stopped
 
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
       RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST}
-
-    ports:
-      - "127.0.0.1:5672:5672"
-      - "127.0.0.1:15672:15672"
 
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
 
     healthcheck:
-      test:
-        [
-          "CMD",
-          "rabbitmq-diagnostics",
-          "-q",
-          "ping",
-        ]
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
+
   jaeger:
     image: cr.jaegertracing.io/jaegertracing/jaeger:2.23.0
-    ports:
-      - "16686:16686"
-      - "4317:4317"
-      - "4318:4318"
     restart: unless-stopped
 
+  migrate:
+    <<: *app
+
+    command: ["python", "manage.py", "migrate", "--noinput"]
+
+    restart: "no"
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *app
+
+    restart: unless-stopped
+
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import http.client, os;
+          host = os.environ["DJANGO_ALLOWED_HOSTS"].split(",")[0].strip();
+          conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=3);
+          conn.request("GET", "/api/ready/", headers={"Host": host, "X-Forwarded-Proto": "https"});
+          raise SystemExit(0 if conn.getresponse().status == 200 else 1)
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  worker:
+    <<: *app
+
+    command:
+      - celery
+      - -A
+      - config
+      - worker
+      - --loglevel=INFO
+      - --concurrency=2
+
+    restart: unless-stopped
+
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
 
 volumes:
   postgres_data:
-  keycloak_data:
   rabbitmq_data:

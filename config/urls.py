@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.urls import include, path
 
-from config.views import metrics_view
+from config.views import metrics_view, readiness_view
 from incidents.views import health_check
 
 urlpatterns = [
@@ -13,4 +13,5 @@ urlpatterns = [
         include("organisations.urls"),
     ),
     path("metrics/", metrics_view, name="metrics"),
+    path("api/ready/", readiness_view, name="readiness-check"),
 ]
