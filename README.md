@@ -11,8 +11,8 @@ I built this as an independent backend engineering project to explore how an app
 - Incident creation, severity classification, assignment, comments and validated status transitions.
 - Transactional audit logging for incident creation, status changes and comments.
 - Asynchronous email notifications using Celery and RabbitMQ, with retry backoff, persistent delivery tracking and duplicate-delivery checks.
-- Structured JSON logging, request correlation, Prometheus-compatible metrics and OpenTelemetry tracing.
-- Automated testing, container image publication and separate development and production deployment configurations.
+- Structured JSON logging, request correlation and OpenTelemetry distributed tracing.
+- Automated testing, vulnerability scanning, deployment verification and container image publication.
 
 ## Architecture
 
@@ -46,7 +46,7 @@ Docker Compose manages the service processes and their dependencies. The API, Ce
 | Database | PostgreSQL, Django ORM |
 | Authentication | Keycloak, OpenID Connect, PyJWT |
 | Background processing | Celery, RabbitMQ |
-| Observability | Structured logging, Prometheus client, OpenTelemetry, Jaeger |
+| Observability | Structured logging, OpenTelemetry, Jaeger |
 | Testing and tooling | pytest, pytest-django, pytest-cov, Ruff, uv |
 | Deployment and delivery | Docker, Docker Compose, Caddy, GitHub Actions, GHCR |
 
@@ -118,7 +118,6 @@ The expected responses are `{"status":"ok"}` and `{"status":"ready"}` respective
 | Keycloak | http://127.0.0.1:8081 |
 | RabbitMQ management | http://127.0.0.1:15672 |
 | Jaeger | http://127.0.0.1:16686 |
-| Application metrics | http://127.0.0.1:8000/metrics/ |
 
 The default email backend prints notifications to the worker logs rather than sending emails externally.
 
@@ -170,7 +169,6 @@ Protected endpoints expect an `Authorization: Bearer <access-token>` header. Inc
 | GET | `/api/incidents/{id}/audit-events/` | Read the incident audit trail |
 | GET, POST | `/api/organisations/{id}/memberships/` | List or create memberships |
 | GET, PATCH, DELETE | `/api/organisations/{id}/memberships/{membership_id}/` | Retrieve, change or remove a membership |
-| GET | `/metrics/` | Prometheus metrics (internal in production) |
 
 For example, create an incident with a valid access token and the organisation UUID obtained during setup:
 
@@ -198,7 +196,7 @@ The deployment uses three Compose files:
 | [`compose.override.yaml`](compose.override.yaml) | Local image builds, localhost ports and development-mode Keycloak |
 | [`compose.production.yaml`](compose.production.yaml) | Released application image, Caddy, HTTPS and production-mode Keycloak with a separate PostgreSQL database |
 
-The production configuration keeps the API, databases and message broker off publicly published ports. Caddy is the entry point for API and authentication traffic, terminates HTTPS and forwards requests over Docker's internal network. The public API route excludes `/metrics/` and Django's admin interface. The API health check verifies database readiness, and API and worker start-up depend on successful migrations and a healthy RabbitMQ instance.
+The production configuration keeps the API, databases and message broker off publicly published ports. Caddy is the entry point for API and authentication traffic, terminates HTTPS and forwards requests over Docker's internal network. The public API route excludes Django's admin interface. The API health check verifies database readiness, and API and worker start-up depend on successful migrations and a healthy RabbitMQ instance.
 
 The multi-stage [Dockerfile](Dockerfile) uses locked runtime dependencies and runs Gunicorn as a non-root user. Deployment can use an image published to GitHub Container Registry rather than building from source on the server.
 
@@ -213,23 +211,30 @@ chmod 600 .env.production
 
 Fill in the secrets, `API_HOST`, `AUTH_HOST`, `PROXY_BIND_IP` and `APP_IMAGE`. The example defaults to a local HTTPS rehearsal using `api.localhost`, `auth.localhost` and the locally built image. For a server deployment, use real DNS names, an appropriate proxy bind address and a released image reference (preferably a digest).
 
-Use the base and production files explicitly to avoid applying the development override:
+For a local HTTPS rehearsal, build the image and run the release script:
 
 ```bash
-docker compose --env-file .env.production -p incident-production \
-  -f compose.yaml -f compose.production.yaml config --quiet
-
-docker compose --env-file .env.production -p incident-production \
-  -f compose.yaml -f compose.production.yaml up -d
+docker compose build api
+./deploy/release.sh incident-management-service:local --local
 ```
 
-Build the local image first if using the rehearsal defaults. The separate project name keeps its volumes isolated from the development stack. Caddy uses its local certificate authority for local HTTPS; a client must trust that authority to verify the certificate. Public certificate issuance requires valid DNS and network access to Caddy.
+Stop the development stack first if its published ports conflict with the production rehearsal. The default production project name, `incident-production`, keeps its volumes isolated from the development stack. Caddy uses its local certificate authority for local HTTPS; the verification script obtains the authority's certificate and verifies HTTPS requests. Public certificate issuance requires valid DNS and network access to Caddy.
+
+To deploy a published release instead, supply its image reference:
+
+```bash
+./deploy/release.sh ghcr.io/amosalk/incident-management-service:sha-COMMIT_SHA
+```
+
+Replace `COMMIT_SHA` with the full commit SHA of a published release, or use an image digest for an immutable reference. The script pulls the image, starts supporting services, stops the existing application processes, applies migrations, starts the API and worker, and runs deployment verification. If the registry package is private, authenticate before deploying.
+
+To roll back, redeploy a previously published compatible image. An image rollback does not reverse database migrations, so schema compatibility must be checked first. See [deployment and release management](docs/deployment.md) for details.
 
 The production identity database starts empty and needs its own realm, client and initial membership configuration. This configuration is a deployment foundation, not a fully provisioned public production service. Before exposing it publicly, review identity-provider administration access, proxy trust, secret management and recovery procedures.
 
 ## Testing and CI/CD
 
-The test suite covers authentication, tenant isolation, role permissions, incident transitions, comments, audit events, background tasks, throttling, logging, metrics and readiness checks.
+The test suite covers authentication, tenant isolation, role permissions, incident transitions, comments, audit events, background tasks, throttling, logging and readiness checks.
 
 With the local `.env` configured and the Compose PostgreSQL service running, execute the checks from the repository root:
 
@@ -241,15 +246,11 @@ uv run python manage.py makemigrations --check --dry-run
 uv run pytest --cov=. --cov-report=term-missing
 ```
 
-The [GitHub Actions workflow](.github/workflows/ci.yml) runs linting, Django checks, migration validation and tests against a PostgreSQL service. The container build is gated on successful checks. Pull requests are configured to build without publishing; pushes to `main` are configured to publish commit-tagged and `latest` images to `ghcr.io/amosalk/incident-management-service`.
+The [GitHub Actions workflow](.github/workflows/ci.yml) runs Ruff, Django system checks, migration validation and pytest with coverage against PostgreSQL. Python dependencies are audited with pip-audit and the built application image is scanned with Trivy. Vulnerability findings are reported rather than used as strict release gates.
 
-This is continuous integration and continuous delivery. Deployment of released images to a running server is currently manual.
+The application image is deployed to an isolated production-style Docker Compose environment before publication. Automated smoke tests check HTTPS routing, application liveness, database readiness, Keycloak availability and Celery worker connectivity. The temporary environment is removed afterwards.
 
-The GitHub Actions pipeline runs linting, automated tests, migration checks and Python dependency vulnerability scanning. Successful application checks trigger a container build and image vulnerability scan.
-
-The built image is deployed to an isolated production-style Docker Compose environment, where automated smoke tests verify application readiness, HTTPS routing, identity-provider availability and worker connectivity. Verified images are published to GitHub Container Registry on pushes to `main`.
-
-Deployment and verification scripts support image-based releases and controlled rollback to previous application versions.
+Pull requests build and verify the image without publishing it. Successful pushes to `main` publish the verified image to `ghcr.io/amosalk/incident-management-service` with a full commit SHA tag and a `latest` tag. This implements continuous integration and continuous delivery; deployment to a persistent server is initiated separately.
 
 ## Observability
 
@@ -263,7 +264,7 @@ docker compose logs -f api worker
 
 Set `OTEL_TRACING_ENABLED=true` in `.env` and recreate the containers to enable distributed tracing. OpenTelemetry instruments Django, Psycopg and Celery, exporting traces over OTLP/HTTP to Jaeger.
 
-The `/metrics/` endpoint exposes Prometheus-compatible HTTP request counters and latency histograms. Notification delivery and retry metrics are also instrumented in the worker. Metrics are currently process-local; the API endpoint does not aggregate all Gunicorn and Celery processes.
+HTTP request logs include the method, path, response status and duration. Notification logs include task and delivery identifiers, retry attempts and delivery outcomes. Health and readiness endpoints provide lightweight checks for deployment verification.
 
 ## Repository structure
 
@@ -274,20 +275,20 @@ organisations/      Organisation memberships and role management
 incidents/          Incident API, models, comments and notification tasks
 auditlog/           Audit events and incident audit API
 test/               Automated tests
-deploy/             Caddy reverse proxy configuration
+deploy/             Reverse proxy, release and verification scripts
 docs/               Design and security documentation
 .github/workflows/  CI and container publication
 ```
 
-Further documentation: [project scope](docs/scope.md), [threat model](docs/threat-model.md) and [security configuration](docs/security-configuration.md).
+Further documentation: [project scope](docs/scope.md), [threat model](docs/threat-model.md), [security configuration](docs/security-configuration.md), [observability](docs/observability.md) and [deployment](docs/deployment.md).
 
 ## Current limitations and remaining work
 
 Docker Compose was chosen over a more complex orchestration platform because a single-server deployment is proportionate to the scale of this service. It does not provide high availability or guarantee zero-downtime releases.
 
-The core API is implemented. Remaining work is focused on operations:
+The core API and release pipeline are implemented. Remaining work is focused on operational reliability:
 
-- Prometheus collection, cross-process metrics aggregation, Grafana dashboards and basic alerting.
-- Tested PostgreSQL backup and restoration procedures.
-- Automated identity-provider bootstrapping and further reliability and security hardening.
-- Validation of deployment and rollback against a persistent server environment.
+- PostgreSQL backups and restoration testing for the application and identity-provider databases.
+- Failure and recovery exercises for asynchronous notification processing.
+- Automated identity-provider bootstrapping and stronger notification delivery guarantees.
+- Deployment and rollback validation on a persistent server.

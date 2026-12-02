@@ -5,10 +5,6 @@ from uuid import uuid4
 
 from django.http import HttpRequest, HttpResponse
 
-from config.metrics import (
-    HTTP_REQUEST_DURATION_SECONDS,
-    HTTP_REQUESTS_TOTAL,
-)
 from config.request_context import (
     reset_request_id,
     set_request_id,
@@ -64,18 +60,6 @@ class RequestIDMiddleware:
                 2,
             )
 
-            status = str(response.status_code)
-
-            HTTP_REQUESTS_TOTAL.labels(
-                method=request.method,
-                status=status,
-            ).inc()
-
-            HTTP_REQUEST_DURATION_SECONDS.labels(
-                method=request.method,
-                status=status,
-            ).observe(duration_seconds)
-
             response["X-Request-ID"] = request_id
 
             logger.info(
@@ -98,16 +82,6 @@ class RequestIDMiddleware:
                 duration_seconds * 1000,
                 2,
             )
-
-            HTTP_REQUESTS_TOTAL.labels(
-                method=request.method,
-                status="500",
-            ).inc()
-
-            HTTP_REQUEST_DURATION_SECONDS.labels(
-                method=request.method,
-                status="500",
-            ).observe(duration_seconds)
 
             logger.exception(
                 "request_failed",

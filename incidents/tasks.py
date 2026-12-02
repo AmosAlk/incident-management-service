@@ -9,10 +9,6 @@ from django.core.mail import send_mail
 from django.db.models import F
 from django.utils import timezone
 
-from config.metrics import (
-    NOTIFICATION_DELIVERIES_TOTAL,
-    NOTIFICATION_RETRIES_TOTAL,
-)
 from incidents.models import IncidentNotificationDelivery
 from organisations.models import OrganisationMembership
 
@@ -102,10 +98,6 @@ def notify_administrators_incident_created(
             ]
         )
 
-        NOTIFICATION_DELIVERIES_TOTAL.labels(
-            result="skipped",
-        ).inc()
-
         logger.info(
             "incident_notification_skipped",
             extra={
@@ -160,8 +152,6 @@ def notify_administrators_incident_created(
 
         countdown = retry_delay(self.request.retries)
 
-        NOTIFICATION_RETRIES_TOTAL.inc()
-
         logger.warning(
             "incident_notification_retrying",
             extra={
@@ -193,8 +183,6 @@ def notify_administrators_incident_created(
             "updated_at",
         ]
     )
-
-    NOTIFICATION_DELIVERIES_TOTAL.labels(result="sent").inc()
 
     logger.info(
         "incident_notification_sent",
