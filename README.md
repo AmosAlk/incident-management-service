@@ -245,7 +245,11 @@ The [GitHub Actions workflow](.github/workflows/ci.yml) runs linting, Django che
 
 This is continuous integration and continuous delivery. Deployment of released images to a running server is currently manual.
 
-> The obsolete Terraform validation job still needs to be removed from the workflow following the switch to Docker Compose.
+The GitHub Actions pipeline runs linting, automated tests, migration checks and Python dependency vulnerability scanning. Successful application checks trigger a container build and image vulnerability scan.
+
+The built image is deployed to an isolated production-style Docker Compose environment, where automated smoke tests verify application readiness, HTTPS routing, identity-provider availability and worker connectivity. Verified images are published to GitHub Container Registry on pushes to `main`.
+
+Deployment and verification scripts support image-based releases and controlled rollback to previous application versions.
 
 ## Observability
 
@@ -283,8 +287,7 @@ Docker Compose was chosen over a more complex orchestration platform because a s
 
 The core API is implemented. Remaining work is focused on operations:
 
-- Automated deployment of released images, post-deployment health verification and rollback procedures.
-- Dependency and container vulnerability scanning in CI.
 - Prometheus collection, cross-process metrics aggregation, Grafana dashboards and basic alerting.
-- Tested PostgreSQL backup and restoration, identity-provider bootstrapping and further reliability and security hardening
-- Dashboard
+- Tested PostgreSQL backup and restoration procedures.
+- Automated identity-provider bootstrapping and further reliability and security hardening.
+- Validation of deployment and rollback against a persistent server environment.
