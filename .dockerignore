@@ -24,3 +24,6 @@ docs
 postman
 
 infra/terraform/
+
+# Database backups
+backups/

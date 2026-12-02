@@ -266,6 +266,22 @@ Set `OTEL_TRACING_ENABLED=true` in `.env` and recreate the containers to enable 
 
 HTTP request logs include the method, path, response status and duration. Notification logs include task and delivery identifiers, retry attempts and delivery outcomes. Health and readiness endpoints provide lightweight checks for deployment verification.
 
+## Operational recovery
+
+The production deployment includes scripts for creating logical PostgreSQL backups of the application and Keycloak databases.
+
+```bash
+./deploy/backup.sh
+```
+
+Backups include SHA-256 checksums and can be verified by restoring both archives into an isolated PostgreSQL container:
+
+```bash
+./deploy/verify-backup.sh backups/BACKUP_DIRECTORY
+```
+
+The restoration procedure verifies database contents without modifying the running service. See the [operational procedures](docs/operations.md) for further details.
+
 ## Repository structure
 
 ```text
@@ -282,13 +298,14 @@ docs/               Design and security documentation
 
 Further documentation: [project scope](docs/scope.md), [threat model](docs/threat-model.md), [security configuration](docs/security-configuration.md), [observability](docs/observability.md) and [deployment](docs/deployment.md).
 
-## Current limitations and remaining work
+## Limitations and future improvements
 
-Docker Compose was chosen over a more complex orchestration platform because a single-server deployment is proportionate to the scale of this service. It does not provide high availability or guarantee zero-downtime releases.
+The service uses a single-server Docker Compose architecture. This keeps operational complexity proportionate to the scale of the project, but does not provide high availability or guarantee zero-downtime deployments.
 
-The core API and release pipeline are implemented. Remaining work is focused on operational reliability:
+Potential improvements include:
 
-- PostgreSQL backups and restoration testing for the application and identity-provider databases.
-- Failure and recovery exercises for asynchronous notification processing.
-- Automated identity-provider bootstrapping and stronger notification delivery guarantees.
+- Automated identity-provider bootstrapping.
+- Stronger notification delivery guarantees through a transactional outbox.
+- Scheduled and encrypted off-site backups.
+- Shared-cache rate limiting across application processes.
 - Deployment and rollback validation on a persistent server.

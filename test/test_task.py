@@ -7,7 +7,9 @@ from celery.contrib.django.task import DjangoTask
 from celery.exceptions import Retry
 from django.contrib.auth.models import User
 from django.core import mail
+from django.db import connection
 from django.test import override_settings
+from kombu.exceptions import OperationalError
 from rest_framework import status
 from rest_framework.reverse import reverse
 from rest_framework.test import APIClient
@@ -98,10 +100,13 @@ def test_incident_notification_is_sent_to_administrator(
     assert record.recipient_count == 1  # type: ignore
 
 
-@pytest.mark.django_db
-@patch("incidents.views.notify_administrators_incident_created.delay_on_commit")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("publish_fails", [False, True])
+@patch("incidents.views.notify_administrators_incident_created.delay")
 def test_incident_creation_schedules_notification(
-    mock_delay_on_commit,
+    mock_delay,
+    publish_fails: bool,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     analyst = User.objects.create_user(
         username="alice",
@@ -116,6 +121,16 @@ def test_incident_creation_schedules_notification(
         user=analyst,
         role=OrganisationMembership.Role.ANALYST,
     )
+
+    def publish(delivery_id: str) -> None:
+        assert not connection.in_atomic_block
+
+        assert IncidentNotificationDelivery.objects.filter(pk=delivery_id).exists()
+
+        if publish_fails:
+            raise OperationalError("Broker unavailable")
+
+    mock_delay.side_effect = publish
 
     client = APIClient()
     client.force_authenticate(user=analyst)
@@ -134,12 +149,18 @@ def test_incident_creation_schedules_notification(
     assert response.status_code == status.HTTP_201_CREATED
 
     incident = Incident.objects.get(pk=response.data["id"])
+
     delivery = IncidentNotificationDelivery.objects.get(
         incident=incident,
         kind=IncidentNotificationDelivery.Kind.CREATED,
     )
 
-    mock_delay_on_commit.assert_called_once_with(str(delivery.pk))
+    mock_delay.assert_called_once_with(str(delivery.pk))
+
+    assert delivery.status == (IncidentNotificationDelivery.Status.PENDING)
+
+    if publish_fails:
+        assert "incident_notification_publication_failed" in caplog.text
 
 
 @pytest.mark.django_db
@@ -187,6 +208,18 @@ def test_completed_notification_is_not_sent_twice() -> None:
     delivery.refresh_from_db()
 
     assert delivery.status == IncidentNotificationDelivery.Status.SENT
+
+    cast(
+        DjangoTask,
+        notify_administrators_incident_created,
+    ).run(str(delivery.pk))
+
+    delivery.refresh_from_db()
+
+    assert len(mail.outbox) == 1
+    assert delivery.attempts == 1
+
+    assert delivery.status == (IncidentNotificationDelivery.Status.SENT)
 
 
 @pytest.mark.django_db

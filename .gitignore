@@ -39,3 +39,6 @@ crash.log
 crash.*.log
 *.tfvars
 *.tfvars.json
+
+# Database backups
+backups/
