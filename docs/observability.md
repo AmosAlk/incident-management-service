@@ -1,80 +1,38 @@
 # Observability
 
-## Purpose
+The service uses structured logging, request correlation and distributed tracing to support troubleshooting and operational investigation.
 
-The service uses structured logging and correlation identifiers to make
-production behaviour easier to inspect, debug, and investigate.
+## Structured logging
 
-The current observability implementation focuses on logs and correlation.
-Metrics and distributed tracing are planned as later layers.
+Application logs are emitted as JSON and include contextual information relevant to each event.
 
-## Structured Logging
+HTTP request logs include request identifiers, methods, paths, response statuses and request durations. Background task logs include task identifiers, incident identifiers, delivery statuses, retry attempts and error types.
 
-Application logs are emitted as JSON.
+## Request correlation
 
-Each log contains a core set of fields:
+Every incoming HTTP request receives an application-generated UUID, returned to the client through the `X-Request-ID` response header.
 
-- `timestamp`
-- `level`
-- `logger`
-- `message`
+The identifier is stored in request-local context and included in application logs throughout the request lifecycle.
 
-Additional structured fields are included when relevant, such as:
+## Distributed tracing
 
-- `request_id`
-- `method`
-- `path`
-- `status_code`
-- `duration_ms`
-- `task_id`
-- `delivery_id`
-- `incident_id`
-- `delivery_status`
-- `attempt`
-- `recipient_count`
-- `error_type`
-- `retry_in_seconds`
+OpenTelemetry instruments Django, Psycopg and Celery, allowing operations to be traced across HTTP request handling, database interactions and asynchronous task execution.
 
-Structured logs make it possible for log-processing systems to search,
-filter, aggregate, and correlate events without parsing human-oriented
-log strings.
+Traces are exported using OTLP/HTTP to Jaeger.
 
-## HTTP Request Correlation
+Enable tracing by setting `OTEL_TRACING_ENABLED=true` and recreating the application containers.
 
-Every HTTP request handled by Django receives a newly generated UUID.
+The local Jaeger interface is available at http://127.0.0.1:16686.
 
-The identifier is stored in request-local context and is available to
-logging throughout the request lifecycle.
+## Health checks
 
-The identifier is also returned to the client through the response
-header:
+The application exposes two endpoints:
 
-```text
-X-Request-ID
+- `GET /api/health/` — verifies that the HTTP application is running.
+- `GET /api/ready/` — verifies that the application can communicate with PostgreSQL.
 
-## Metrics
+These endpoints support container health checks and automated deployment verification.
 
-The service exposes Prometheus-compatible application metrics.
+## Design considerations
 
-The Django process exposes metrics through:
-
-```text
-GET /metrics/
-
-## Distributed Tracing
-
-The service uses OpenTelemetry for distributed tracing.
-
-Tracing currently instruments:
-
-- Django HTTP request handling
-- PostgreSQL operations through Psycopg
-- Celery task publication and execution
-
-Trace data is exported using OTLP/HTTP to Jaeger during local
-development.
-
-The local Jaeger UI is available at: 
-
-```text
-http://localhost:16686
+The observability implementation prioritises structured logs and distributed tracing. A dedicated metrics collection and visualisation platform was considered but omitted to keep the operational complexity proportionate to the scale of the service.

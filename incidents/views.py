@@ -13,7 +13,6 @@ from rest_framework.response import Response
 
 from auditlog.models import AuditEvent
 from auditlog.services import record_audit_event
-from config.metrics import INCIDENTS_CREATED_TOTAL
 from incidents.models import (
     Comment,
     Incident,
@@ -123,8 +122,6 @@ class IncidentListCreateView(generics.ListCreateAPIView):
                 DjangoTask,
                 notify_administrators_incident_created,
             ).delay_on_commit(str(delivery.pk))
-
-        INCIDENTS_CREATED_TOTAL.inc()
 
         logger.info(
             "incident_notification_scheduled",
