@@ -1,9 +1,11 @@
 import logging
+from functools import partial
 from typing import cast
 
 from celery.contrib.django.task import DjangoTask
 from django.db import transaction
 from django.shortcuts import get_object_or_404
+from kombu.exceptions import OperationalError
 from rest_framework import generics
 from rest_framework.decorators import api_view
 from rest_framework.exceptions import PermissionDenied
@@ -30,6 +32,36 @@ from incidents.tasks import (
 from organisations.models import OrganisationMembership
 
 logger = logging.getLogger(__name__)
+
+
+def publish_incident_notification(
+    delivery_id: str,
+    incident_id: str,
+) -> None:
+    try:
+        cast(
+            DjangoTask,
+            notify_administrators_incident_created,
+        ).delay(delivery_id)
+
+    except OperationalError as exc:
+        logger.error(
+            "incident_notification_publication_failed",
+            extra={
+                "delivery_id": delivery_id,
+                "incident_id": incident_id,
+                "error_type": type(exc).__name__,
+            },
+        )
+        return
+
+    logger.info(
+        "incident_notification_scheduled",
+        extra={
+            "delivery_id": delivery_id,
+            "incident_id": incident_id,
+        },
+    )
 
 
 @api_view(["GET"])
@@ -114,14 +146,13 @@ class IncidentListCreateView(generics.ListCreateAPIView):
                 kind=IncidentNotificationDelivery.Kind.CREATED,
             )
 
-            # Pylance fix.
-            # Must be delay on commit and not delay, otherwise the incident
-            # may not have been committed to the DB yet by the time the
-            # task gets around to running.
-            cast(
-                DjangoTask,
-                notify_administrators_incident_created,
-            ).delay_on_commit(str(delivery.pk))
+            transaction.on_commit(
+                partial(
+                    publish_incident_notification,
+                    str(delivery.pk),
+                    str(incident.pk),
+                )
+            )
 
         logger.info(
             "incident_notification_scheduled",
